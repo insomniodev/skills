@@ -1,0 +1,45 @@
+# Cargo packaging and compatibility
+
+## Toolchain and minimum supported Rust version
+
+A toolchain pin selects what contributors or CI run in this checkout. The manifest's
+`rust-version` declares the minimum Rust version the package supports. A library can use both,
+for example to format with one pinned toolchain while checking that downstream users can build
+with an older compiler.
+
+Define which packages, targets and features the minimum covers and what users should be able
+to do on it. Build those configurations on the declared minimum. If running tests, examples
+or development tools on that compiler is part of the promise, exercise those too. CI can run
+formatting, Clippy and other development checks on a separate toolchain.
+
+Use dependency metadata to investigate build failures. A lockfile can include dependencies
+for other targets or workspace members. Taking the highest `rust-version` across that file
+can overstate the minimum for a particular build. Check the dependency graph for the failing
+package, target and features, and account for the version a downstream build can resolve.
+
+## Lockfiles and checks
+
+- A committed `Cargo.lock` is useful for reproducible application builds and CI. Use
+  `--locked` on resolution-sensitive checks when the repository supplies a current lockfile
+  and wants a changed resolution to fail. With a project that intentionally omits its lockfile,
+  let Cargo resolve dependencies normally on a fresh checkout.
+- Match local commands to CI's actual toolchain, components, packages, features and targets.
+  For example, a workspace that tests all members and enforces its committed lockfile can
+  run `cargo test --workspace --locked`. For a library that intentionally resolves dependencies
+  on each fresh checkout, `cargo test` fits that policy. Exercise supported feature combinations
+  individually when combining them would be invalid or would hide a default-build failure.
+- Choose lint levels the project intends to maintain. If CI denies warnings on moving stable,
+  a compiler update can introduce a new failure. Report which toolchain actually ran.
+
+## Workspace and release details
+
+Cargo reads build profiles from the workspace root. Members can inherit common fields from
+`[workspace.package]`, dependency specifications from `[workspace.dependencies]`, and lints
+from `[workspace.lints]`. A member opts into the workspace lints with `workspace = true` under
+`[lints]`. Share settings where members really have the same policy.
+
+For a distributable crate, check the manifest metadata, README, license and the files Cargo
+will include with `cargo package --list`. Respect the project's chosen license and publication
+destination. For an internal crate, `publish = false` can express that intent. A CLI README
+benefits from a runnable example and meaningful exit codes. For a library, show a caller using
+the public API and document compatibility guarantees it can rely on.

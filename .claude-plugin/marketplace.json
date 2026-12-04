@@ -1,0 +1,14 @@
+{
+  "name": "insomniodev",
+  "description": "Plugins from insomniodev.",
+  "owner": {
+    "name": "insomniodev"
+  },
+  "plugins": [
+    {
+      "name": "insomnio",
+      "description": "Skills for writing software to one standard: how to design, write, test and finish code in each language it covers.",
+      "source": "./"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+# ChatGPT plugin archive built from this checkout (see README)
+*.zip
+
+# Local agent settings
+.claude/settings.local.json
+.codex/
+
+# Editors and OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~
