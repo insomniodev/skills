@@ -7,6 +7,7 @@ how to design, write, test and finish a particular kind of work.
 
 | Skill                | Use it for                                                                      |
 | -------------------- | ------------------------------------------------------------------------------- |
+| [go](skills/go/)     | Writing, testing and reviewing Go, including concurrency, CLIs and modules      |
 | [rust](skills/rust/) | Writing, testing and reviewing Rust, including async code, FFI and packaging    |
 
 Each skill's `SKILL.md` states when it applies, in its `description`, and links the reference
