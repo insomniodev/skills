@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+# tui: drive terminal programs in detached tmux sessions, for agents.
+#
+# Sessions live on a private tmux server (socket "agent-tui", override with
+# TUI_SOCKET) that loads no user config, so the user's own sessions are out of
+# reach and every run starts from the same settings. Run `tui help` for usage.
+
+set -euo pipefail
+
+SOCKET=${TUI_SOCKET:-agent-tui}
+POLL=0.1
+
+die() { printf 'tui: %s\n' "$*" >&2; exit 1; }
+usage_error() { printf 'tui: %s\n' "$*" >&2; exit 2; }
+
+t() { tmux -L "$SOCKET" -f /dev/null "$@"; }
+
+usage() {
+	cat <<'EOF'
+Usage: tui <command> [args]
+
+  start NAME [-s COLSxROWS] [-c DIR] -- CMD [ARG...]
+                       Start CMD in a new detached session (default 100x30).
+  keys NAME KEY...     Send tmux key names: Enter Escape Tab BSpace Space
+                       Up Down Left Right Home End PageUp PageDown F1..F12
+                       C-c C-d M-x, or plain characters such as j q /.
+  type NAME TEXT       Type TEXT literally (no key-name parsing, no Enter).
+  wait NAME [--text RE] [--gone RE] [--stable MS] [--exit] [-t SECS]
+                       Block until the screen matches RE (extended regex),
+                       no longer matches RE, has not changed for MS ms
+                       (default 300), or the program has exited. With no
+                       condition, waits for --stable. Timeout 10s; on timeout
+                       prints the last screen to stderr and exits 124.
+  snap NAME [--ansi] [--history]
+                       Print the screen. --ansi keeps colours and styles;
+                       --history adds the scrollback above it.
+  run NAME [-t SECS] CMD
+                       In a session running a POSIX shell, type CMD, press
+                       Enter, wait until it finishes and exit with its status.
+  info NAME            Print size, cursor, running command and exit status.
+  resize NAME COLSxROWS
+  watch NAME           Print the command a person runs to watch the session.
+  ls                   List sessions.
+  stop NAME | --all    Kill one session, or every session on the socket.
+
+Exit status: 0 ok, 1 error, 2 usage, 124 timeout; run passes through CMD's.
+EOF
+}
+
+check_name() {
+	[[ ${1:-} =~ ^[A-Za-z0-9_-]+$ ]] || usage_error "session name must match [A-Za-z0-9_-]+: '${1:-}'"
+}
+
+need_session() {
+	check_name "$1"
+	t has-session -t "=$1" 2>/dev/null || die "no session '$1' (see: tui ls)"
+}
+
+parse_size() {
+	[[ $1 =~ ^([0-9]+)x([0-9]+)$ ]] || usage_error "size must be COLSxROWS: '$1'"
+	COLS=${BASH_REMATCH[1]} ROWS=${BASH_REMATCH[2]}
+}
+
+# The pane target for a session: its only window's active pane.
+pane() { printf '=%s:' "$1"; }
+
+screen() { t capture-pane -p -t "$(pane "$1")" "${@:2}"; }
+
+now_ms() { date +%s%3N; }
+
+cmd_start() {
+	local name=${1:-}; shift || true
+	check_name "$name"
+	local size=100x30 dir=$PWD
+	while [ $# -gt 0 ]; do
+		case $1 in
+			-s) size=${2:?}; shift 2 ;;
+			-c) dir=${2:?}; shift 2 ;;
+			--) shift; break ;;
+			*) usage_error "start: unexpected '$1' (put the command after --)" ;;
+		esac
+	done
+	[ $# -gt 0 ] || usage_error "start: missing command after --"
+	parse_size "$size"
+	if t has-session -t "=$name" 2>/dev/null; then die "session '$name' already exists"; fi
+
+	local term=screen-256color
+	infocmp tmux-256color >/dev/null 2>&1 && term=tmux-256color
+
+	# Options must be in place before the program starts: a quick command can
+	# exit before a later `set` runs. So the session starts on a placeholder,
+	# gets its options, then the placeholder is replaced by the program.
+	# Window options are set per window: in tmux 3.4 a global
+	# `window-size manual` crashes the server on the next new-session.
+	local p; p=$(pane "$name")
+	t start-server \; \
+		set -g default-terminal "$term" \; \
+		set -g history-limit 50000 \; \
+		set -g status off \; \
+		new-session -d -s "$name" -x "$COLS" -y "$ROWS" -c "$dir" 'sleep 3600'
+	# window-size manual: keep COLSxROWS even when a person attaches.
+	# remain-on-exit: keep the last screen and the exit status; an empty
+	# format stops tmux 3.4 from wiping the screen with its "Pane is dead" line.
+	t set -w -t "$p" window-size manual \; \
+		set -w -t "$p" remain-on-exit on \; \
+		set -w -t "$p" remain-on-exit-format '' \; \
+		resize-window -t "$p" -x "$COLS" -y "$ROWS"
+	# A separate call: tmux would split an argument ending in ';' as a command.
+	t respawn-pane -k -t "$p" -c "$dir" "$@"
+}
+
+cmd_keys() {
+	local name=${1:-}; shift || true
+	need_session "$name"
+	[ $# -gt 0 ] || usage_error "keys: no keys given"
+	t send-keys -t "$(pane "$name")" "$@"
+}
+
+cmd_type() {
+	need_session "${1:-}"
+	[ $# -eq 2 ] || usage_error "type: expected NAME TEXT"
+	t send-keys -t "$(pane "$1")" -l -- "$2"
+}
+
+cmd_wait() {
+	local name=${1:-}; shift || true
+	need_session "$name"
+	local text='' gone='' stable='' want_exit=0 timeout=10
+	while [ $# -gt 0 ]; do
+		case $1 in
+			--text) text=${2:?}; shift 2 ;;
+			--gone) gone=${2:?}; shift 2 ;;
+			--stable) stable=${2:?}; shift 2 ;;
+			--exit) want_exit=1; shift ;;
+			-t) timeout=${2:?}; shift 2 ;;
+			*) usage_error "wait: unexpected '$1'" ;;
+		esac
+	done
+	if [ -z "$text$gone$stable" ] && [ $want_exit -eq 0 ]; then stable=300; fi
+
+	local deadline=$(( $(now_ms) + timeout * 1000 ))
+	local last='' since cur
+	since=$(now_ms)
+	while :; do
+		cur=$(screen "$name")
+		local ok=1
+		if [ -n "$text" ] && ! grep -Eq -- "$text" <<<"$cur"; then ok=0; fi
+		if [ -n "$gone" ] && grep -Eq -- "$gone" <<<"$cur"; then ok=0; fi
+		if [ $want_exit -eq 1 ] && [ "$(t display -p -t "$(pane "$name")" '#{pane_dead}')" != 1 ]; then ok=0; fi
+		if [ -n "$stable" ]; then
+			if [ "$cur" != "$last" ]; then last=$cur; since=$(now_ms); fi
+			[ $(( $(now_ms) - since )) -ge "$stable" ] || ok=0
+		fi
+		[ $ok -eq 1 ] && return 0
+		if [ "$(now_ms)" -ge "$deadline" ]; then
+			printf 'tui: wait timed out after %ss; last screen:\n%s\n' "$timeout" "$cur" >&2
+			exit 124
+		fi
+		sleep "$POLL"
+	done
+}
+
+cmd_snap() {
+	local name=${1:-}; shift || true
+	need_session "$name"
+	local args=()
+	while [ $# -gt 0 ]; do
+		case $1 in
+			--ansi) args+=(-e); shift ;;
+			--history) args+=(-S -); shift ;;
+			*) usage_error "snap: unexpected '$1'" ;;
+		esac
+	done
+	screen "$name" "${args[@]}"
+}
+
+cmd_run() {
+	local name=${1:-}; shift || true
+	need_session "$name"
+	local timeout=60
+	if [ "${1:-}" = -t ]; then timeout=${2:?}; shift 2; fi
+	[ $# -eq 1 ] || usage_error "run: expected NAME [-t SECS] CMD (quote CMD as one argument)"
+	local nonce=$RANDOM$RANDOM
+	# The typed line holds "%s" placeholders, so only the printed marker
+	# matches the pattern below, not the echo of the command itself.
+	t send-keys -t "$(pane "$name")" -l -- "$1; printf '\\n__TUI_%s_%s__\\n' $nonce \$?"
+	t send-keys -t "$(pane "$name")" Enter
+	local deadline=$(( $(now_ms) + timeout * 1000 )) hist
+	while :; do
+		hist=$(screen "$name" -S - -J)
+		if [[ $hist =~ __TUI_${nonce}_([0-9]+)__ ]]; then
+			return "${BASH_REMATCH[1]}"
+		fi
+		if [ "$(now_ms)" -ge "$deadline" ]; then
+			printf 'tui: run timed out after %ss; last screen:\n%s\n' "$timeout" "$(screen "$name")" >&2
+			exit 124
+		fi
+		sleep "$POLL"
+	done
+}
+
+cmd_info() {
+	need_session "${1:-}"
+	t display -p -t "$(pane "$1")" \
+		'size=#{pane_width}x#{pane_height} cursor=#{cursor_x},#{cursor_y} cmd=#{pane_current_command} pid=#{pane_pid} exited=#{pane_dead} status=#{pane_dead_status}'
+}
+
+cmd_resize() {
+	need_session "${1:-}"
+	parse_size "${2:-}"
+	t resize-window -t "$(pane "$1")" -x "$COLS" -y "$ROWS"
+}
+
+cmd_watch() {
+	need_session "${1:-}"
+	printf 'tmux -L %q attach -r -t %q\n' "$SOCKET" "=$1"
+}
+
+cmd_ls() {
+	t ls -F '#{session_name} #{window_width}x#{window_height} #{pane_current_command} exited=#{pane_dead}' 2>/dev/null || true
+}
+
+cmd_stop() {
+	case ${1:-} in
+		--all) t kill-server 2>/dev/null || true ;;
+		*) need_session "${1:-}"; t kill-session -t "=$1" ;;
+	esac
+}
+
+command -v tmux >/dev/null || die "tmux is not installed"
+
+cmd=${1:-help}; shift || true
+case $cmd in
+	start|keys|type|wait|snap|run|info|resize|watch|ls|stop) "cmd_$cmd" "$@" ;;
+	help|-h|--help) usage ;;
+	*) usage_error "unknown command '$cmd' (see: tui help)" ;;
+esac
