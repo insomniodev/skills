@@ -8,7 +8,7 @@ how to design, write, test and finish a particular kind of work.
 | Skill                                  | Use it for                                                                   |
 | -------------------------------------- | ---------------------------------------------------------------------------- |
 | [go](skills/go/)                       | Writing, testing and reviewing Go, including concurrency, CLIs and modules   |
-| [rust](skills/rust/)                   | Writing, testing and reviewing Rust, including async code, FFI and packaging |
+| [rust](skills/rust/)                   | Writing, testing and reviewing Rust, including borrowing, concurrency, FFI   |
 | [terminal-apps](skills/terminal-apps/) | Building, testing and driving CLIs and TUIs in a real terminal through tmux  |
 
 Each skill's `SKILL.md` states when it applies, in its `description`, and links the reference

@@ -1,89 +1,78 @@
 ---
 name: rust
-description: Write, test, and review Rust code, including ownership and API design, async tasks, CLI and FFI boundaries, and Cargo packaging. Use when a change or review requires reasoning about Rust behaviour or its build.
+description: Write, test, and review Rust code, including ownership, borrowing and lifetimes, API design, performance, threads and async tasks, tests, CLI and FFI boundaries, and Cargo packaging. Use when a change or review requires reasoning about Rust behaviour or its build, or to resolve a borrow, lifetime or `Send` error.
 ---
 
 # Rust
 
 Start with the change the user requested and the behaviour callers rely on. Read the applicable
-repository instructions, nearby code, and the tests or docs that describe that behaviour. Check
-the manifest, toolchain and CI entry point when compatibility or verification depends on them.
+repository instructions, nearby code, and the tests or docs that describe that behaviour. Follow
+local conventions.
 
 Preserve documented guarantees such as ordering, supported inputs, failure behaviour and wire
 compatibility. If an implementation breaks a guarantee, fix the implementation. When the task
-calls for changing a guarantee, update its callers, tests and documentation together. Follow
-local conventions for layout, imports, dependencies and formatting. In review, give a concrete
-input, caller or maintenance cost for each finding.
+calls for changing one, update its callers, tests and documentation together. In review, give a
+concrete input, caller or maintenance cost for each finding.
 
-## Design and ownership
+Take facts from source, not from memory. Recall of a crate is often a major version behind, so
+read a dependency at its `Cargo.lock` version under `~/.cargo/registry/src/`. The manifest's
+`edition` and `rust-version` decide which language rules apply.
 
-- Choose module boundaries around responsibilities that change together. Keep internal details
-  private and account for downstream users before narrowing a published API.
-- Use an enum when each case carries different data or needs different handling. Match variants
-  explicitly when adding one should force a decision, such as assigning a wire code. A shared
-  fallback is appropriate when the contract gives future variants the same behaviour.
-- Give interchangeable-looking arguments names or types when swapping them would be a bug.
-  Introduce a trait, dependency or builder when it buys something concrete, such as enforcing
-  valid construction, supporting multiple input types, or reusing a tested implementation.
-- Let signatures express the work. Borrow for access, take ownership for consumption or transfer,
-  and accept a slice, string slice or path when that is all the operation needs. A function
-  that grows a buffer needs access to the owning buffer.
-- For a borrow conflict, identify who needs access and for how long. Before replacing a clone
-  with a move, check what other code can observe during the transition and on failure.
+## Compiler errors
+
+- A borrow, lifetime or `Send` error means the code does not yet say who owns a value, who else
+  needs it, or for how long. Decide that, then change the code to say it. The fix often belongs
+  in a signature or data structure away from the flagged line.
+- These silence most such errors without answering the question: `.clone()` or `.collect()` on
+  data that was only read, `Rc<RefCell<_>>` or `Arc<Mutex<_>>` around a value with one owner,
+  a `'static` bound, one `'a` on every reference, `Box::leak`, `transmute` and
+  `unsafe impl Send`. Use one only when you can name the design it serves. A compiler `help:`
+  that suggests one gets the same scrutiny.
+
+## Design
+
+- Let signatures express the work. Borrow for access, take ownership for consumption or
+  transfer, and accept `&str`, `&[T]` or `&Path` when that is all the operation needs.
+- Indexing, slicing, arithmetic and `as` can panic or change a value silently. Use their
+  checked forms on input you do not control.
 - Choose shared ownership, a lock, or a worker that owns a resource according to who must see an
   update and which operations must be atomic. Define what happens to accepted work on overload,
-  worker failure and shutdown. Account for queued work as well as active workers.
-- Establish the output order callers need. Preserve input order when positions carry meaning.
-  Completion order can be useful for streaming. Sort a batch when it promises a canonical order,
-  accounting for tie-breaks, buffering and the delay before the first result.
-
-## Errors and values
-
-- Decide what a successful result guarantees. A best-effort inventory can return entries and
-  warnings for unreadable directories. A verifier promising complete coverage must surface an
-  incomplete check even when every entry it could read passed.
-- Return enough information for the caller that decides whether to retry, continue or stop.
-  Use `Option` for expected absence and `Result` when the reason matters. Check what is lost
-  when a conversion such as `.ok()` discards an error. Where an invariant justifies a panic,
-  make the invariant clear.
-- Attach context where its meaning is known. For example, a read and a flush can both return
-  `io::Error` but need different diagnostics. When exposing a cause via `Error::source`, give
-  the outer error its own context so a reporter can print the chain once.
-- Choose numeric conversions and overflow behaviour for the domain. Use `TryFrom` for a range
-  that must be checked, and checked, saturating or wrapping arithmetic when the result at a
-  limit matters. Make units clear. Use a monotonic clock for elapsed time and wall time for a
-  timestamp.
-- Decide which floating-point values are meaningful. If a value must be finite and positive,
-  check both properties. Where infinities, signed zero or NaNs carry meaning, preserve them and
-  choose equality and ordering accordingly.
+  worker failure and shutdown, queued work included.
+- Give every thread and task an owner that waits for it and observes its panic or error.
 
 ## Tests and verification
 
-- For a bug, cover the observable difference with a regression test. Run it against the broken
-  behaviour when feasible. Choose the narrowest level that exercises the failure, such as a unit
-  test for a conversion or a process test for an exit status. Add another level when it catches
-  a distinct failure. Reuse existing coverage.
-- Assert what consumers depend on. Compare exact bytes for a canonical encoding. For extensible
-  JSON, parse the output and check required fields, types and compatibility with older inputs.
-  Shared test vectors can check agreement across implementations. A round trip or a comparison
-  against a simple reference can cover cases that are hard to enumerate.
-- Exercise consequential failures, including what was already written, committed or acknowledged.
-  Synchronize concurrent tests on observable events. Use a controlled clock for timer logic.
-  Identify tests that need an external resource or a specific platform so a skipped check is
-  visible in the results.
-- Run the relevant checks through the repository's CI entry point. In a crate without one,
-  typical checks are `cargo fmt --check`, `cargo clippy --all-targets` and `cargo test`.
-  Match package, target, feature, lint and toolchain settings to what the project supports.
-  Add `--locked` to Cargo build or test commands when the project supplies a current lockfile
-  and intends to enforce that resolution.
-- Exercise the actual caller when a boundary changes, and regenerate affected checked-in
-  artefacts with the project's build. Report the checks run and any material gaps, including
-  toolchains or targets that remain unverified.
+- A test earns its place by the defect it would catch, not by the lines it runs. Take expected
+  values from the contract, never from the output of the code under test. When the two
+  disagree, the test follows the contract, fails, and is reported.
+- For a bug, add a regression test at the narrowest level that shows the failure, and see it
+  fail against the broken behaviour.
+- Do not reach green by weakening an assertion, adding `#[ignore]` or leaving `todo!()`
+  behind. A failing test you cannot fix within the task stays visible.
+- Run the repository's CI entry point. Without one, run `cargo fmt --check`,
+  `cargo clippy --all-targets` and `cargo test`, matching the project's features, lockfile
+  policy and toolchain.
+- Propose `cargo update`, `cargo fix`, an edition bump or a new dependency before doing it.
+- Exercise the actual caller when a boundary changes. Report the checks run and any gaps,
+  including toolchains or targets left unverified.
 
 ## References
 
-- For borrow conflicts, lifetimes and shared state, see [Ownership](references/ownership.md).
-- For future execution, cancellation, locks and shutdown, see [Async code](references/async.md).
-- For C or WebAssembly interfaces, see [Language boundaries](references/ffi.md).
-- For streams, partial results and exit status, see [Command-line tools](references/cli.md).
-- For manifests, toolchains, minimum Rust versions and CI, see [Packaging](references/packaging.md).
+Read only the page the work needs.
+
+- [Ownership](references/ownership.md): a borrow or move error, editing a collection while
+  traversing it, clone or move or share.
+- [Lifetimes](references/lifetimes.md): writing or fixing a lifetime, `'static`, a struct that
+  borrows, `impl Trait` and `dyn`, data that refers to itself.
+- [API design, errors and values](references/api.md): enums, error types, panicking syntax,
+  numeric conversion, overflow, floats, `Drop`.
+- [Performance](references/performance.md): what is free at run time, what costs, measuring.
+- [Threads and shared state](references/concurrency.md): `Send`, `spawn`, lock guards,
+  atomics, channels, shutdown.
+- [Async code](references/async.md): spawning, cancellation, `select!`, anything held across
+  an `.await`.
+- [Testing](references/testing.md): choosing cases, test shape, isolation, coverage, fast runs.
+- [Language boundaries](references/ffi.md): C or WebAssembly interfaces.
+- [Command-line tools](references/cli.md): streams, partial results, exit status.
+- [Packaging](references/packaging.md): editions, toolchains, minimum Rust versions,
+  lockfiles, CI.

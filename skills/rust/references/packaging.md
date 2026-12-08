@@ -17,6 +17,19 @@ for other targets or workspace members. Taking the highest `rust-version` across
 can overstate the minimum for a particular build. Check the dependency graph for the failing
 package, target and features, and account for the version a downstream build can resolve.
 
+## Editions
+
+Code written from memory tends to assume edition 2021. Edition 2024 (Rust 1.85) changed:
+
+- What a returned `impl Trait` borrows. See [Lifetimes](lifetimes.md#traps).
+- A temporary in an `if let` head, such as a lock guard, is dropped before the `else` block,
+  and one in a block's tail expression before the block's locals.
+- `std::env::set_var` and `remove_var` are `unsafe`, and a reference to a `static mut` is an
+  error.
+- `gen` is a reserved word, and let chains (Rust 1.88) are available.
+- The default resolver becomes 3, which prefers dependency versions compatible with the
+  declared `rust-version`.
+
 ## Lockfiles and checks
 
 - A committed `Cargo.lock` is useful for reproducible application builds and CI. Use
@@ -25,9 +38,8 @@ package, target and features, and account for the version a downstream build can
   let Cargo resolve dependencies normally on a fresh checkout.
 - Match local commands to CI's actual toolchain, components, packages, features and targets.
   For example, a workspace that tests all members and enforces its committed lockfile can
-  run `cargo test --workspace --locked`. For a library that intentionally resolves dependencies
-  on each fresh checkout, `cargo test` fits that policy. Exercise supported feature combinations
-  individually when combining them would be invalid or would hide a default-build failure.
+  run `cargo test --workspace --locked`. Exercise supported feature combinations individually
+  when combining them would be invalid or would hide a default-build failure.
 - Choose lint levels the project intends to maintain. If CI denies warnings on moving stable,
   a compiler update can introduce a new failure. Report which toolchain actually ran.
 

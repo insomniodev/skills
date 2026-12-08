@@ -1,25 +1,63 @@
 # Ownership and borrowing
 
-A borrow error identifies overlapping access, a move, or a lifetime the compiler cannot
-justify. Look for the owner and the last use of the value. The flagged line can be some
-distance from the API or state transition that needs changing.
+A borrow error names two accesses that overlap, or a use after a move. Find the owner and the
+last use of each access, then decide which case applies:
 
-## Narrow the borrow
+- The accesses touch different data. Say so, as in [Disjoint access](#disjoint-access).
+- One access can end before the other begins. Reorder, or shorten the first.
+- Two parties need the value past this point. See [Clone, move or share](#clone-move-or-share).
 
-If a helper only writes a log, borrowing the log allows the items to remain borrowed for reading:
+For an error about how long a reference lives, see [Lifetimes](lifetimes.md).
+
+## Disjoint access
+
+A method call borrows all of `self`, even when its body uses one field. Borrows of different
+fields in one function body do not conflict.
 
 ```rust
-for item in &self.items {
-    record(&mut self.log, item);
+// error[E0502]: the loop borrows `self.jobs` and `record` borrows all of `self`
+for job in &self.jobs {
+    self.record(job);
+}
+
+// `record` only writes the log, so its signature says so:
+// fn record(log: &mut Vec<String>, job: &Job)
+for job in &self.jobs {
+    Self::record(&mut self.log, job);
 }
 ```
 
-For two mutable accesses, determine whether they refer to disjoint fields or elements.
-Field borrows, `split_at_mut`, or a collection entry API can express that relationship.
-When editing a collection during traversal, `retain` or a separate pass over selected keys
-may fit. Check whether later decisions should see earlier edits before splitting the passes.
+Cloning `self.jobs` would also compile, and would copy every job to hide a signature that asks
+for more than it uses. `let Self { jobs, log, .. } = self;` gives the same split.
 
-## Preserve state during cleanup
+For two elements of one collection, use `split_at_mut`, `get_disjoint_mut` (Rust 1.86) or
+`iter_mut`. An index loop also compiles, and removes the compiler's protection against editing
+the collection mid-pass.
+
+To edit while traversing, use `retain_mut`, `extract_if` or the `entry` API. When edits depend
+on a scan, apply them in a second pass, after checking whether later decisions should see
+earlier edits.
+
+## A conditional return of a borrow
+
+The compiler rejects a correct get-or-insert that returns `self.assets.get(key)` early and
+inserts otherwise, because a borrow returned on one path counts as live on the other (E0502).
+Change the shape. Do not return a clone.
+
+```rust
+// Accepted: test first, then borrow once for the return.
+if !self.assets.contains_key(key) {
+    let asset = self.loader.load(key)?;
+    self.assets.insert(key.to_owned(), asset);
+}
+Ok(&self.assets[key])
+```
+
+## State during a transition
+
+To move a value out from behind `&mut`, something must take its place: `mem::take` leaves the
+default, `mem::replace` a value you choose, `Option::take` leaves `None`. Code that runs in
+between sees the placeholder, and an early return leaves it there.
 
 Suppose `close` needs mutable access to the enclosing state and expects the old name to remain
 current until cleanup succeeds. A short-lived owned name preserves that contract:
@@ -31,26 +69,24 @@ if let Some(previous) = self.current.clone() {
 self.current = Some(next);
 ```
 
-Here `close` enters with the old name installed. An error skips the final assignment. If cleanup
-only needs another field, borrowing that field separately can avoid the clone. Use
-`Option::take` when cleanup should see an empty slot, or `Option::replace` when the successor
-should already be visible. Those choices also determine what state a callback can observe.
+An error skips the final assignment. If cleanup only needs another field, borrow that field
+and drop the clone. Use `Option::take` when cleanup should see an empty slot, or
+`Option::replace` when the successor should already be visible.
 
-## Lifetimes and sharing
+## Clone, move or share
 
-- A borrowed view may live as long as its source allows. Return a reference linked to that
-  source, or return owned data when the result must outlive it. A `Cow` can express either
-  outcome when callers benefit from borrowing the common case.
-- A `T: 'static` bound allows owned values and references valid for the whole program. An owned
-  task can finish and drop its data promptly. Scoped threads can borrow from the enclosing
-  scope when all of their work finishes there.
-- A clone can give a caller an independent snapshot or share a resource through a handle.
-  `Arc::clone(&handle)` makes shared ownership explicit. Check whether subsequent mutations
-  must be visible to both users.
-- Use interior mutability when the interface provides shared access and the operation needs
-  mutation. A `RefCell` checks borrows at runtime. Keep its borrow short enough to allow any
-  reentrant callbacks. For cross-thread mutation, protect the data and the entire operation
-  that must appear atomic. For guards in futures, see [Async code](async.md).
-- For graphs or views into a buffer, indices and offsets can avoid self-references. Account for
-  removal, reuse and resizing when deciding how long an index remains valid. Replacing a
-  compiler-checked borrow with an index introduces an invariant the implementation must uphold.
+| Tool | What it commits to | Right when |
+| --- | --- | --- |
+| Move | The previous holder can no longer use the value. | One party needs it from here on. |
+| `.clone()` | Two values. A change to one is not seen by the other. | The caller keeps a snapshot, or the value is a handle. |
+| `Rc`, `Arc` | Several owners, freed with the last. A cycle never frees. | No single scope outlives every user. |
+| `RefCell` | The borrow rule moves to run time, where a violation panics. | An interface gives `&self` and the operation must mutate. |
+
+- Before replacing a clone with a move, check what other code can observe during the
+  transition and on failure.
+- Write `Arc::clone(&handle)` so a reader can tell a shared handle from a deep copy.
+- Keep a `RefCell` borrow shorter than any call that might reenter.
+- A `move` closure takes everything it mentions. Bind the field or handle it needs first.
+- For state shared across threads, see [Threads and shared state](concurrency.md). For
+  structures whose parts refer to each other, see
+  [Data that refers to itself](lifetimes.md#data-that-refers-to-itself).
