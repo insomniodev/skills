@@ -7,6 +7,7 @@ how to design, write, test and finish a particular kind of work.
 
 | Skill                                  | Use it for                                                                   |
 | -------------------------------------- | ---------------------------------------------------------------------------- |
+| [commits](skills/commits/)             | Writing Conventional Commits messages: 50/72 lengths, bodies when needed     |
 | [go](skills/go/)                       | Writing, testing and reviewing Go, including concurrency, CLIs and modules   |
 | [rust](skills/rust/)                   | Writing, testing and reviewing Rust, including borrowing, concurrency, FFI   |
 | [terminal-apps](skills/terminal-apps/) | Building, testing and driving CLIs and TUIs in a real terminal through tmux  |
